@@ -353,6 +353,32 @@ namespace Arcade.Tests
         }
 
         [Test]
+        public void LevelConfiguration_SetIdentityAndFlanks_ClonesCorrectly()
+        {
+            var config = ScriptableObject.CreateInstance<LevelConfiguration>();
+            config.SetIdentity(31, "Level 31: Test Level", "Test Description");
+            config.SetIncludeSideFlanks(false);
+            config.SetStartCenterY(16.2f);
+
+            Assert.AreEqual(31, config.LevelNumber);
+            Assert.AreEqual("Level 31: Test Level", config.LevelName);
+            Assert.AreEqual("Test Description", config.Description);
+            Assert.IsFalse(config.IncludeSideFlanks);
+            Assert.AreEqual(16.2f, config.StartCenterY, 0.001f);
+
+            var clone = config.Clone();
+            Assert.AreNotSame(config, clone);
+            Assert.AreEqual(31, clone.LevelNumber);
+            Assert.AreEqual("Level 31: Test Level", clone.LevelName);
+            Assert.AreEqual("Test Description", clone.Description);
+            Assert.IsFalse(clone.IncludeSideFlanks);
+            Assert.AreEqual(16.2f, clone.StartCenterY, 0.001f);
+
+            Object.DestroyImmediate(config);
+            Object.DestroyImmediate(clone);
+        }
+
+        [Test]
         public void LevelGenerator_InvertedRows_AssignsBlueAtTopAndRedAtBottom()
         {
             var genObj = new GameObject("TestGenerator");
@@ -1079,6 +1105,38 @@ namespace Arcade.Tests
                     Assert.IsTrue(ps.emission.enabled, $"ParticleSystem {ps.name} in {prefab.name} must have emission.enabled=true so it emits particles.");
                     Assert.IsTrue(ps.emission.burstCount > 0 || ps.emission.rateOverTime.constant > 0, $"ParticleSystem {ps.name} in {prefab.name} must have bursts or rateOverTime > 0.");
                 }
+            }
+        }
+
+        [Test]
+        public void BlockShatter_RuntimePoolInstances_DisableLoopingToPreventDelayedSecondBurst_AndPrefabEmittersMatchDuration()
+        {
+            var shatterPrefab = UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Prefabs/VFX/PF_VFX_BlockShatter.prefab");
+            Assert.IsNotNull(shatterPrefab, "PF_VFX_BlockShatter must exist.");
+            foreach (var ps in shatterPrefab.GetComponentsInChildren<ParticleSystem>(true))
+            {
+                Assert.AreEqual(1.2f, ps.main.duration, 0.001f, $"Emitter {ps.name} in PF_VFX_BlockShatter must have duration 1.2s so all emitters sync in Editor preview.");
+                Assert.IsTrue(ps.main.loop, $"Prefab emitter {ps.name} must keep loop=true on asset.");
+            }
+
+            var vfxGo = new GameObject("TestVFXManager");
+            var vfx = vfxGo.AddComponent<BlockVFXManager>();
+            BlockVFXManager.SetInstanceForTesting(vfx);
+            try
+            {
+                vfx.PlayBlockShatter(Vector3.zero, Color.red, Vector3.up);
+                var activeSystems = vfxGo.GetComponentsInChildren<ParticleSystem>(false);
+                Assert.Greater(activeSystems.Length, 0, "Active shatter instance must contain ParticleSystems.");
+                foreach (var ps in activeSystems)
+                {
+                    Assert.IsFalse(ps.main.loop, $"Runtime pooled emitter {ps.name} must have loop=false so it never fires a delayed second burst.");
+                    Assert.IsFalse(ps.main.playOnAwake, $"Runtime pooled emitter {ps.name} must have playOnAwake=false so SetActive(true) does not prematurely trigger bursts.");
+                }
+            }
+            finally
+            {
+                vfx.ClearAllActive();
+                Object.DestroyImmediate(vfxGo);
             }
         }
 
@@ -3753,6 +3811,87 @@ namespace Arcade.Tests
                 if (System.IO.Directory.Exists(tempBase))
                 {
                     System.IO.Directory.Delete(tempBase, true);
+                }
+            }
+        }
+
+        [Test]
+        public void SetupIOSBuildProfile_ApplySettings_PreservesCustomProductName()
+        {
+            var setupType = System.Type.GetType("Arcade.Editor.SetupIOSBuildProfile, Assembly-CSharp-Editor");
+            Assert.IsNotNull(setupType, "Arcade.Editor.SetupIOSBuildProfile type must exist.");
+            var applyMethod = setupType.GetMethod("ApplySettings", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+            Assert.IsNotNull(applyMethod, "ApplySettings method must exist.");
+
+            string originalProductName = UnityEditor.PlayerSettings.productName;
+
+            try
+            {
+                UnityEditor.PlayerSettings.productName = "Custom Block Breaker Title";
+
+                applyMethod.Invoke(null, null);
+
+                Assert.AreEqual("Custom Block Breaker Title", UnityEditor.PlayerSettings.productName,
+                    "ApplySettings must preserve a user-configured non-empty PlayerSettings.productName.");
+                Assert.AreEqual("Custom Block Breaker Title", UnityEditor.PlayerSettings.iOS.applicationDisplayName,
+                    "ApplySettings must not override iOS.applicationDisplayName with hardcoded BlockBreaker.");
+            }
+            finally
+            {
+                UnityEditor.PlayerSettings.productName = originalProductName;
+                UnityEditor.AssetDatabase.SaveAssets();
+            }
+        }
+
+        [Test]
+        public void BuildXcodeWindow_OutputRootDirectory_PersistsAcrossReloads()
+        {
+            var windowType = System.Type.GetType("Arcade.Editor.BuildXcodeWindow, Assembly-CSharp-Editor");
+            Assert.IsNotNull(windowType, "Arcade.Editor.BuildXcodeWindow type must exist.");
+
+            var prefKeyProp = windowType.GetProperty("OutputRootPrefKey", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+            var saveRootMethod = windowType.GetMethod("SaveOutputRootDirectory", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+            var getRootMethod = windowType.GetMethod("GetSavedOutputRootDirectory", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+            var loadSettingsMethod = windowType.GetMethod("LoadCurrentSettings", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
+            var outputRootField = windowType.GetField("outputRootDirectory", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+
+            Assert.IsNotNull(prefKeyProp);
+            Assert.IsNotNull(saveRootMethod);
+            Assert.IsNotNull(getRootMethod);
+            Assert.IsNotNull(loadSettingsMethod);
+            Assert.IsNotNull(outputRootField);
+
+            string prefKey = (string)prefKeyProp.GetValue(null);
+            bool hadKey = UnityEditor.EditorPrefs.HasKey(prefKey);
+            string originalSavedRoot = hadKey ? UnityEditor.EditorPrefs.GetString(prefKey) : string.Empty;
+            ScriptableObject windowInstance = null;
+
+            try
+            {
+                saveRootMethod.Invoke(null, new object[] { "CustomExports/XcodeOut" });
+                Assert.AreEqual("CustomExports/XcodeOut", (string)getRootMethod.Invoke(null, null));
+
+                windowInstance = ScriptableObject.CreateInstance(windowType);
+                loadSettingsMethod.Invoke(windowInstance, null);
+
+                string loadedRoot = (string)outputRootField.GetValue(windowInstance);
+                Assert.AreEqual("CustomExports/XcodeOut", loadedRoot,
+                    "LoadCurrentSettings must preserve the custom Output Root instead of resetting to Builds/BlockBreakerBuilds.");
+            }
+            finally
+            {
+                if (windowInstance != null)
+                {
+                    Object.DestroyImmediate(windowInstance);
+                }
+
+                if (hadKey)
+                {
+                    UnityEditor.EditorPrefs.SetString(prefKey, originalSavedRoot);
+                }
+                else
+                {
+                    UnityEditor.EditorPrefs.DeleteKey(prefKey);
                 }
             }
         }
